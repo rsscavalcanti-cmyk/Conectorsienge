@@ -2,3 +2,10 @@ node_modules/
 .env
 *.log
 .DS_Store
+
+# Log de auditoria do conector (contém dados internos: obras, insumos, payloads)
+sienge-log.jsonl
+*.jsonl
+
+# Configuração local com credenciais
+.mcp.json
