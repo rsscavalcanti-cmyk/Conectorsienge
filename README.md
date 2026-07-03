@@ -12,6 +12,8 @@ Com ele, você conversa com a IA e ela executa ações reais na sua conta:
 
 Sem dependências externas: só precisa de **Node.js 18+**.
 
+> 🆕 **v1.1** — modos de operação (leitura / assistido / execução), dry-run com confirmação explícita para escritas e log de auditoria local. Veja [Modos de operação e segurança](#modos-de-operação-e-segurança).
+
 ---
 
 ## 1. Pré-requisitos no Sienge
@@ -45,6 +47,7 @@ claude mcp add sienge \
   --env SIENGE_SUBDOMAIN=minhaempresa \
   --env SIENGE_API_USER=usuario-api \
   --env SIENGE_API_PASSWORD=sua-senha \
+  --env SIENGE_MODE=leitura \
   -- node /caminho/para/Conectorsienge/server.js
 ```
 
@@ -61,7 +64,8 @@ Adicione ao arquivo de configuração (`claude_desktop_config.json`):
       "env": {
         "SIENGE_SUBDOMAIN": "minhaempresa",
         "SIENGE_API_USER": "usuario-api",
-        "SIENGE_API_PASSWORD": "sua-senha"
+        "SIENGE_API_PASSWORD": "sua-senha",
+        "SIENGE_MODE": "leitura"
       }
     }
   }
@@ -73,6 +77,20 @@ Adicione ao arquivo de configuração (`claude_desktop_config.json`):
 Copie `.mcp.json.example` para `.mcp.json` na raiz do seu projeto e preencha as variáveis.
 
 > 🔒 **Nunca** faça commit da senha. Use variáveis de ambiente ou arquivos fora do controle de versão.
+
+## Modos de operação e segurança
+
+O conector nasce travado no modo mais seguro. Controle pela variável `SIENGE_MODE`:
+
+| Modo | Comportamento |
+|---|---|
+| `leitura` *(padrão)* | Só consultas (GET). Qualquer operação de escrita é **bloqueada pelo servidor**, mesmo que a IA tente. |
+| `assistido` | Escritas passam por **dry-run**: a primeira chamada devolve uma simulação legível ("Criar solicitação na obra 12 com os itens…") sem enviar nada. Só executa se a IA repetir a chamada com `confirmacao="CONFIRMO ENVIAR AO SIENGE"` — ou seja, depois que o usuário aprovar o resumo. |
+| `execucao` | Escrita direta, sem confirmação. Apenas para usuários avançados. |
+
+**Log de auditoria**: toda chamada (consulta, simulação, bloqueio ou escrita) é registrada em `sienge-log.jsonl` ao lado do `server.js` — data, ferramenta, modo, resultado, status HTTP e duração. Defina `SIENGE_LOG` para mudar o caminho ou `SIENGE_LOG=off` para desativar.
+
+Recomendação de adoção: comece em `leitura`, meça o uso, e suba para `assistido` quando o fluxo estiver validado.
 
 ## 4. Ferramentas disponíveis
 

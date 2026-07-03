@@ -9,6 +9,11 @@
  *   SIENGE_SUBDOMAIN    - subdomínio da sua conta (ex.: "minhaempresa" para minhaempresa.sienge.com.br)
  *   SIENGE_API_USER     - usuário de API (criado no Painel de Integrações do Sienge)
  *   SIENGE_API_PASSWORD - senha do usuário de API
+ *   SIENGE_MODE         - "leitura" (padrão): só consultas GET, escrita bloqueada;
+ *                         "assistido": escrita exige confirmação explícita (dry-run antes);
+ *                         "execucao": escrita direta, sem confirmação (usuários avançados).
+ *   SIENGE_LOG          - caminho do log de auditoria .jsonl (padrão: sienge-log.jsonl ao lado deste arquivo);
+ *                         defina SIENGE_LOG=off para desativar.
  *
  * Documentação oficial da API: https://api.sienge.com.br/docs/
  */
@@ -16,6 +21,8 @@
 'use strict';
 
 const readline = require('node:readline');
+const fs = require('node:fs');
+const path = require('node:path');
 
 // ---------------------------------------------------------------------------
 // Configuração
@@ -27,6 +34,39 @@ const API_PASSWORD = process.env.SIENGE_API_PASSWORD || '';
 
 const BASE_URL = `https://api.sienge.com.br/${SUBDOMAIN}/public/api/v1`;
 const BULK_URL = `https://api.sienge.com.br/${SUBDOMAIN}/public/api/bulk-data/v1`;
+
+// Modo de operação: leitura (padrão) | assistido | execucao
+const VALID_MODES = ['leitura', 'assistido', 'execucao'];
+const MODE = VALID_MODES.includes((process.env.SIENGE_MODE || '').toLowerCase())
+  ? (process.env.SIENGE_MODE || '').toLowerCase()
+  : 'leitura';
+
+const CONFIRM_PHRASE = 'CONFIRMO ENVIAR AO SIENGE';
+
+// Log de auditoria (.jsonl). SIENGE_LOG=off desativa.
+const LOG_PATH =
+  process.env.SIENGE_LOG === 'off'
+    ? null
+    : process.env.SIENGE_LOG || path.join(__dirname, 'sienge-log.jsonl');
+
+function appendLog(entry) {
+  if (!LOG_PATH) return;
+  try {
+    fs.appendFileSync(LOG_PATH, JSON.stringify({ data: new Date().toISOString(), modo: MODE, ...entry }) + '\n');
+  } catch {
+    /* log nunca derruba o servidor */
+  }
+}
+
+/** Resume os argumentos para o log sem despejar payloads gigantes. */
+function summarizeArgs(args) {
+  try {
+    const s = JSON.stringify(args);
+    return s.length > 800 ? s.slice(0, 800) + '…' : s;
+  } catch {
+    return '(não serializável)';
+  }
+}
 
 function authHeader() {
   const token = Buffer.from(`${API_USER}:${API_PASSWORD}`).toString('base64');
@@ -205,6 +245,11 @@ const TOOLS = [
   },
   {
     name: 'criar_solicitacao_compra',
+    write: true,
+    resumo: (a) =>
+      `Criar solicitação de compra na obra ${a.buildingId}` +
+      (a.departmentId ? `, departamento ${a.departmentId}` : '') +
+      (a.notes ? `, obs.: "${a.notes}"` : ''),
     description:
       'Cria (abre) uma nova solicitação de compra no Sienge. Atenção: solicitações criadas via API ' +
       'entram como NÃO AUTORIZADAS e passam pelo fluxo interno de autorização. ' +
@@ -241,6 +286,12 @@ const TOOLS = [
   },
   {
     name: 'adicionar_itens_solicitacao',
+    write: true,
+    resumo: (a) =>
+      `Adicionar ${(a.itens || []).length} item(ns) à solicitação ${a.purchaseRequestId}: ` +
+      (a.itens || [])
+        .map((i) => `produto ${i.productId} × ${i.quantity}${i.unitOfMeasureSymbol ? ' ' + i.unitOfMeasureSymbol : ''}`)
+        .join('; '),
     description:
       'Adiciona um ou mais itens (insumos/produtos) a uma solicitação de compra existente. ' +
       'Cada item precisa do código do insumo (productId), quantidade e unidade de medida.',
@@ -292,6 +343,10 @@ const TOOLS = [
   },
   {
     name: 'atribuir_comprador',
+    write: true,
+    resumo: (a) =>
+      `Atribuir itens da solicitação ${a.purchaseRequestId} ao comprador ${a.buyerId}` +
+      (a.itens && a.itens.length ? ` (itens: ${a.itens.join(', ')})` : ' (todos os itens)'),
     description:
       'Atribui um comprador aos itens de uma solicitação de compra criando uma cotação de preços ' +
       '(fluxo padrão do Sienge: o comprador assume os itens ao serem incluídos em uma cotação dele). ' +
@@ -404,6 +459,8 @@ const TOOLS = [
   },
   {
     name: 'cadastrar_produto',
+    write: true,
+    resumo: (a) => `Cadastrar novo produto/insumo: "${a.description}"`,
     description:
       'Cadastra um novo produto/insumo no Sienge (POST /products). Informe ao menos a descrição; ' +
       'demais campos (unidade, categoria, etc.) podem ser passados em camposExtras conforme a documentação. ' +
@@ -471,6 +528,7 @@ const TOOLS = [
   },
   {
     name: 'sienge_api',
+    resumo: (a) => `Chamada genérica ${(a.method || 'GET').toUpperCase()} ${a.path}` + (a.body ? ` com corpo ${summarizeArgs(a.body)}` : ''),
     description:
       'Acesso genérico a QUALQUER endpoint da API pública do Sienge (v1). Use quando nenhuma ferramenta ' +
       'específica cobrir o que você precisa — pedidos de compra, notas fiscais, contratos, financeiro, ' +
@@ -534,10 +592,57 @@ const TOOLS = [
 const TOOL_MAP = new Map(TOOLS.map((t) => [t.name, t]));
 
 // ---------------------------------------------------------------------------
+// Camada de segurança: modos de operação, dry-run e confirmação
+// ---------------------------------------------------------------------------
+
+// Ferramentas de escrita ganham o parâmetro "confirmacao" no schema.
+for (const t of TOOLS) {
+  if (t.write || t.name === 'sienge_api') {
+    t.inputSchema.properties.confirmacao = {
+      type: 'string',
+      description:
+        `Obrigatório no modo assistido para operações de ESCRITA: repita exatamente "${CONFIRM_PHRASE}" ` +
+        'após o usuário aprovar o resumo do dry-run. Sem isso, a ferramenta apenas simula (nada é enviado).',
+    };
+  }
+}
+
+/** Uma chamada é de escrita se a ferramenta grava no Sienge (ou sienge_api com método != GET). */
+function isWriteCall(tool, args) {
+  if (tool.write) return true;
+  if (tool.name === 'sienge_api') return String(args.method || 'GET').toUpperCase() !== 'GET';
+  return false;
+}
+
+/** Monta a resposta de dry-run (simulação) para o modo assistido. */
+function dryRunResponse(tool, args) {
+  const resumo = typeof tool.resumo === 'function' ? tool.resumo(args) : tool.name;
+  return (
+    `🔒 SIMULAÇÃO (dry-run) — NADA foi enviado ao Sienge.\n\n` +
+    `Ação pretendida: ${resumo}\n` +
+    `Ferramenta: ${tool.name}\n` +
+    `Argumentos completos:\n${JSON.stringify(args, null, 2)}\n\n` +
+    `Para executar de verdade: mostre este resumo ao usuário e, se ele aprovar, ` +
+    `chame a ferramenta novamente incluindo o parâmetro confirmacao="${CONFIRM_PHRASE}".`
+  );
+}
+
+/** Mensagem de bloqueio no modo leitura. */
+function readOnlyBlockedResponse(tool, args) {
+  const resumo = typeof tool.resumo === 'function' ? tool.resumo(args) : tool.name;
+  return (
+    `⛔ Operação de ESCRITA bloqueada — o conector está no modo LEITURA (padrão do piloto).\n\n` +
+    `Ação solicitada: ${resumo}\n\n` +
+    `Neste modo só são permitidas consultas (listar, buscar, extrair relatórios). ` +
+    `Para habilitar escrita com confirmação, defina SIENGE_MODE=assistido na configuração do conector e reinicie o Claude.`
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Protocolo MCP (JSON-RPC 2.0 sobre stdio, mensagens delimitadas por \n)
 // ---------------------------------------------------------------------------
 
-const SERVER_INFO = { name: 'sienge-mcp-connector', version: '1.0.0' };
+const SERVER_INFO = { name: 'sienge-mcp-connector', version: '1.1.0' };
 
 function send(message) {
   process.stdout.write(JSON.stringify(message) + '\n');
@@ -561,10 +666,16 @@ async function handleRequest(msg) {
         capabilities: { tools: {} },
         serverInfo: SERVER_INFO,
         instructions:
-          'Conector da conta Sienge. Ferramentas específicas cobrem solicitações de compra, ' +
-          'compradores e produtos; a ferramenta sienge_api dá acesso a qualquer outro endpoint ' +
-          'documentado em https://api.sienge.com.br/docs/. Em caso de erro 4xx, leia a mensagem ' +
-          'da API e ajuste os campos.',
+          `Conector da conta Sienge — MODO ATUAL: ${MODE.toUpperCase()}. ` +
+          (MODE === 'leitura'
+            ? 'Somente consultas: operações de escrita são bloqueadas pelo servidor. '
+            : MODE === 'assistido'
+              ? `Escritas exigem dry-run: a primeira chamada devolve uma simulação; mostre o resumo ao usuário e, se aprovado, repita com confirmacao="${CONFIRM_PHRASE}". `
+              : 'Escrita direta habilitada (modo execução). ') +
+          'Ferramentas específicas cobrem solicitações de compra, compradores e produtos; ' +
+          'a ferramenta sienge_api dá acesso a qualquer outro endpoint documentado em ' +
+          'https://api.sienge.com.br/docs/. Em caso de erro 4xx, leia a mensagem da API e ajuste os campos. ' +
+          'Todas as chamadas são registradas em log de auditoria local.',
       });
       break;
 
@@ -588,13 +699,42 @@ async function handleRequest(msg) {
         replyError(id, -32602, `Ferramenta desconhecida: ${params && params.name}`);
         break;
       }
+      const rawArgs = (params && params.arguments) || {};
+      const { confirmacao, ...args } = rawArgs;
+      const escrita = isWriteCall(tool, args);
+      const inicio = Date.now();
+
+      // Modo leitura: escrita sempre bloqueada.
+      if (escrita && MODE === 'leitura') {
+        appendLog({ ferramenta: tool.name, escrita: true, resultado: 'bloqueado_modo_leitura', args: summarizeArgs(args) });
+        reply(id, { content: [{ type: 'text', text: readOnlyBlockedResponse(tool, args) }], isError: true });
+        break;
+      }
+
+      // Modo assistido: escrita sem confirmação vira dry-run (simulação).
+      if (escrita && MODE === 'assistido' && confirmacao !== CONFIRM_PHRASE) {
+        appendLog({ ferramenta: tool.name, escrita: true, resultado: 'dry_run', args: summarizeArgs(args) });
+        reply(id, { content: [{ type: 'text', text: dryRunResponse(tool, args) }], isError: false });
+        break;
+      }
+
       try {
-        const result = await tool.handler((params && params.arguments) || {});
+        const result = await tool.handler(args);
+        appendLog({
+          ferramenta: tool.name,
+          escrita,
+          confirmado: escrita ? confirmacao === CONFIRM_PHRASE : undefined,
+          resultado: result.ok ? 'sucesso' : 'erro',
+          status: result.status,
+          duracao_ms: Date.now() - inicio,
+          args: summarizeArgs(args),
+        });
         reply(id, {
           content: [{ type: 'text', text: formatResult(result) }],
           isError: !result.ok,
         });
       } catch (err) {
+        appendLog({ ferramenta: tool.name, escrita, resultado: 'excecao', erro: err.message, duracao_ms: Date.now() - inicio });
         reply(id, {
           content: [{ type: 'text', text: `Erro interno na ferramenta: ${err.message}` }],
           isError: true,
@@ -648,3 +788,4 @@ function main() {
 }
 
 main();
+// v1.1 — modos leitura/assistido/execucao + dry-run + log de auditoria
