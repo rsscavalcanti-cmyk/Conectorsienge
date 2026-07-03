@@ -1,0 +1,26 @@
+{
+  "name": "sienge-mcp-connector",
+  "version": "1.0.0",
+  "description": "Conector MCP para o Sienge Plataforma — dá à IA (Claude) acesso à sua conta Sienge: solicitações de compra, compradores, produtos e toda a API pública.",
+  "main": "server.js",
+  "bin": {
+    "sienge-mcp": "./server.js"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test/smoke.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "sienge",
+    "mcp",
+    "model-context-protocol",
+    "claude",
+    "erp",
+    "construcao-civil",
+    "compras"
+  ],
+  "license": "MIT"
+}

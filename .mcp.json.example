@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "sienge": {
+      "command": "node",
+      "args": ["./server.js"],
+      "env": {
+        "SIENGE_SUBDOMAIN": "SEU_SUBDOMINIO",
+        "SIENGE_API_USER": "SEU_USUARIO_DE_API",
+        "SIENGE_API_PASSWORD": "SUA_SENHA_DE_API"
+      }
+    }
+  }
+}
