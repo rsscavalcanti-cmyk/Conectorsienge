@@ -1,3 +1,5 @@
+[![MseeP.ai Security Assessment Badge](https://mseep.net/pr/rsscavalcanti-cmyk-conectorsienge-badge.png)](https://mseep.ai/app/rsscavalcanti-cmyk-conectorsienge)
+
 # Conector Sienge para IA (MCP)
 
 Servidor **MCP (Model Context Protocol)** que conecta o **Claude** (Claude Code, Claude Desktop ou qualquer cliente MCP) à sua conta do **Sienge Plataforma**.
